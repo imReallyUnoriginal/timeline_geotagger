@@ -239,7 +239,7 @@ enum RawSignal {
     WifiScan {
         #[serde(rename = "deliveryTime")]
         _delivery_time: String,
-        #[serde(rename = "devicesRecords")]
+        #[serde(rename = "devicesRecords", default)]
         _devices_records: Vec<WifiDeviceRecord>,
     },
     #[serde(rename = "activityRecord")]

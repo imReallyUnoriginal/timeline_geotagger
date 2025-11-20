@@ -78,6 +78,8 @@ fn geotag_photo(
     let metadata = Metadata::new_from_path(photo_path);
 
     if metadata.is_err() {
+        let error = metadata.err().unwrap();
+        eprintln!("Problem parsing arguments: {error}");
         return Err(format!(
             "Failed to read metadata for photo: {}",
             photo_path.display()
