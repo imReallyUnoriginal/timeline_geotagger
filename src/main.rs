@@ -75,8 +75,8 @@ fn main() {
 
     let photo_timezone = Tz::from_str(&photo_timezone).expect("Failed to parse timezone");
 
-    match geotag::geotag_photos(&timeline, photos_path, photo_timezone) {
-        Ok(_) => println!("Geotagging completed successfully!"),
+    match geotag::geotag_files(&timeline, photos_path, photo_timezone) {
+        Ok(_) => println!("Geotagging completed!"),
         Err(e) => eprintln!("Error geotagging photos: {}", e),
     }
 }

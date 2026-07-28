@@ -6,8 +6,6 @@ use little_exif::{exif_tag::ExifTag, metadata::Metadata};
 
 use crate::timeline::Timeline;
 
-// Task 3 wires the extraction entry point into the media processing flow.
-#[allow(dead_code)]
 mod video;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -88,31 +86,29 @@ fn get_longitude_ref(longitude: f64) -> String {
     }
 }
 
-pub fn geotag_photos(
+pub fn geotag_files(
     timeline: &Timeline,
-    photos_path: &Path,
-    photo_timezone: Tz,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let photos = fs::read_dir(photos_path)?
+    media_path: &Path,
+    media_timezone: Tz,
+) -> Result<GeotagSummary, Box<dyn std::error::Error>> {
+    let paths = fs::read_dir(media_path)?
         .filter_map(Result::ok)
-        .filter(|entry| {
-            entry.path().is_file()
-                && entry.path().extension().map_or(false, |ext| {
-                    let string = ext.to_string_lossy().to_lowercase();
-                    string == "jpg" || string == "jpeg" || string == "png"
-                })
-        })
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file())
         .collect::<Vec<_>>();
 
-    if photos.is_empty() {
-        return Err("No photos found in the specified directory".into());
+    if paths.is_empty() {
+        return Err("No files found in the specified directory".into());
     }
 
-    for photo in photos {
-        geotag_photo(timeline, &photo.path(), photo_timezone)?;
-    }
-
-    Ok(())
+    Ok(process_paths(paths, |path, kind| match kind {
+        MediaKind::Image => {
+            geotag_photo(timeline, path, media_timezone).map_err(|error| error.to_string())
+        }
+        MediaKind::Video => {
+            video::geotag_video(timeline, path, media_timezone).map_err(|error| error.to_string())
+        }
+    }))
 }
 
 fn geotag_photo(

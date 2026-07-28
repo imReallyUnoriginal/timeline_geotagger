@@ -1,6 +1,9 @@
 use chrono::{DateTime, LocalResult, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
-use std::{error::Error, fmt, path::Path};
+use std::{error::Error, fmt, fs, path::Path};
+
+use crate::line::Point;
+use crate::timeline::Timeline;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum TimestampKind {
@@ -19,6 +22,159 @@ impl fmt::Display for VideoError {
 }
 
 impl Error for VideoError {}
+
+fn format_iso6709(point: &Point) -> Result<String, VideoError> {
+    if !point.lat.is_finite() || !(-90.0..=90.0).contains(&point.lat) {
+        return Err(VideoError(format!("Invalid latitude: {}", point.lat)));
+    }
+    if !point.lng.is_finite() || !(-180.0..=180.0).contains(&point.lng) {
+        return Err(VideoError(format!("Invalid longitude: {}", point.lng)));
+    }
+
+    match point.altitude {
+        Some(altitude) if altitude.is_finite() => Ok(format!(
+            "{:+09.5}{:+010.5}{:+.2}/",
+            point.lat, point.lng, altitude
+        )),
+        Some(altitude) => Err(VideoError(format!("Invalid altitude: {altitude}"))),
+        None => Ok(format!("{:+09.5}{:+010.5}/", point.lat, point.lng)),
+    }
+}
+
+fn parse_iso6709_coordinates(value: &str) -> Result<(f64, f64), VideoError> {
+    let value = value.trim();
+    if !matches!(value.as_bytes().first(), Some(b'+' | b'-')) {
+        return Err(VideoError(format!("Invalid ISO 6709 coordinates: {value}")));
+    }
+
+    let longitude_start = value
+        .char_indices()
+        .skip(1)
+        .find_map(|(index, character)| matches!(character, '+' | '-').then_some(index))
+        .ok_or_else(|| VideoError(format!("Invalid ISO 6709 coordinates: {value}")))?;
+    let longitude_end = value[longitude_start + 1..]
+        .char_indices()
+        .find_map(|(index, character)| {
+            matches!(character, '+' | '-' | '/').then_some(longitude_start + 1 + index)
+        })
+        .unwrap_or(value.len());
+
+    let latitude = value[..longitude_start]
+        .parse::<f64>()
+        .map_err(|error| VideoError(format!("Invalid ISO 6709 latitude: {error}")))?;
+    let longitude = value[longitude_start..longitude_end]
+        .parse::<f64>()
+        .map_err(|error| VideoError(format!("Invalid ISO 6709 longitude: {error}")))?;
+    Ok((latitude, longitude))
+}
+
+fn verify_location(video_path: &Path, expected: &Point) -> Result<(), VideoError> {
+    let tags = exiftool_rs::ExifTool::new()
+        .extract_info(video_path)
+        .map_err(|error| {
+            VideoError(format!(
+                "Could not verify video location in {}: {error}",
+                video_path.display()
+            ))
+        })?;
+    let coordinates = tags
+        .iter()
+        .find(|tag| tag.group.family1 == "Keys" && tag.name == "GPSCoordinates")
+        .ok_or_else(|| {
+            VideoError(format!(
+                "Written video {} has no Keys:GPSCoordinates tag",
+                video_path.display()
+            ))
+        })?;
+    let (latitude, longitude) = parse_iso6709_coordinates(&coordinates.print_value)?;
+    const TOLERANCE: f64 = 0.00001;
+    if (latitude - expected.lat).abs() > TOLERANCE || (longitude - expected.lng).abs() > TOLERANCE {
+        return Err(VideoError(format!(
+            "Written video location differs from expected coordinates: \
+             expected ({}, {}), found ({latitude}, {longitude})",
+            expected.lat, expected.lng
+        )));
+    }
+    Ok(())
+}
+
+fn replace_with_rollback(original: &Path, replacement: &Path) -> Result<(), VideoError> {
+    let parent = original.parent().unwrap_or_else(|| Path::new("."));
+    let suffix = original
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| format!(".{value}"))
+        .ok_or_else(|| VideoError("Video has no valid extension".to_string()))?;
+    let backup_file = tempfile::Builder::new()
+        .prefix(".timeline-geotagger-backup-")
+        .suffix(&suffix)
+        .tempfile_in(parent)
+        .map_err(|error| VideoError(format!("Could not reserve video backup path: {error}")))?;
+    let backup_path = backup_file.path().to_path_buf();
+    backup_file
+        .close()
+        .map_err(|error| VideoError(format!("Could not prepare video backup path: {error}")))?;
+
+    fs::rename(original, &backup_path).map_err(|error| {
+        VideoError(format!(
+            "Could not move original video {} to backup {}: {error}",
+            original.display(),
+            backup_path.display()
+        ))
+    })?;
+
+    if let Err(replace_error) = fs::rename(replacement, original) {
+        return match fs::rename(&backup_path, original) {
+            Ok(()) => Err(VideoError(format!(
+                "Could not replace video {} with verified output {}: {replace_error}; \
+                 restored the original",
+                original.display(),
+                replacement.display()
+            ))),
+            Err(rollback_error) => Err(VideoError(format!(
+                "Could not replace video {} with verified output {}: {replace_error}; \
+                 rollback from backup {} also failed: {rollback_error}",
+                original.display(),
+                replacement.display(),
+                backup_path.display()
+            ))),
+        };
+    }
+
+    fs::remove_file(&backup_path).map_err(|error| {
+        VideoError(format!(
+            "Video was replaced, but backup {} could not be deleted: {error}",
+            backup_path.display()
+        ))
+    })
+}
+
+fn write_location(video_path: &Path, point: &Point) -> Result<(), VideoError> {
+    let parent = video_path.parent().unwrap_or_else(|| Path::new("."));
+    let suffix = video_path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| format!(".{value}"))
+        .ok_or_else(|| VideoError("Video has no valid extension".to_string()))?;
+    let temp = tempfile::Builder::new()
+        .prefix(".timeline-geotagger-")
+        .suffix(&suffix)
+        .tempfile_in(parent)
+        .map_err(|error| VideoError(format!("Could not create temporary video: {error}")))?;
+    let temp_path = temp.into_temp_path();
+    fs::remove_file(&temp_path)
+        .map_err(|error| VideoError(format!("Could not prepare temporary video: {error}")))?;
+
+    let coordinates = format_iso6709(point)?;
+    let mut exiftool = exiftool_rs::ExifTool::new();
+    exiftool.set_new_value("Keys:GPSCoordinates", Some(&coordinates));
+    exiftool
+        .write_info(video_path, &temp_path)
+        .map_err(|error| VideoError(format!("Could not write video location: {error}")))?;
+
+    verify_location(&temp_path, point)?;
+    replace_with_rollback(video_path, &temp_path)
+}
 
 fn parse_timestamp(
     kind: TimestampKind,
@@ -155,6 +311,27 @@ pub(super) fn extract_creation_time(
     .map_err(|error| VideoError(format!("Video {}: {error}", path.display())))
 }
 
+pub(super) fn geotag_video(
+    timeline: &Timeline,
+    video_path: &Path,
+    media_timezone: Tz,
+) -> Result<(), VideoError> {
+    let creation_time = extract_creation_time(video_path, media_timezone)?;
+    let point = timeline.get_point_at(&creation_time).map_err(|error| {
+        VideoError(format!(
+            "No location found for video {} at {}: {error}",
+            video_path.display(),
+            creation_time
+        ))
+    })?;
+    write_location(video_path, &point)?;
+    println!(
+        "Successfully wrote metadata to video: {}",
+        video_path.display()
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,6 +387,41 @@ mod tests {
         assert_eq!(
             parsed,
             Utc.with_ymd_and_hms(2026, 7, 28, 18, 12, 30).unwrap()
+        );
+    }
+
+    #[test]
+    fn formats_iso6709_with_fixed_coordinate_width_and_altitude() {
+        let point = Point {
+            lat: -33.8688,
+            lng: 151.2093,
+            altitude: Some(58.2),
+            timestamp: Utc.with_ymd_and_hms(2026, 7, 28, 18, 12, 30).unwrap(),
+            relative_seconds: 0,
+        };
+        assert_eq!(
+            format_iso6709(&point).unwrap(),
+            "-33.86880+151.20930+58.20/"
+        );
+    }
+
+    #[test]
+    fn rejects_out_of_range_coordinates() {
+        let point = Point {
+            lat: 91.0,
+            lng: 0.0,
+            altitude: None,
+            timestamp: Utc::now(),
+            relative_seconds: 0,
+        };
+        assert!(format_iso6709(&point).is_err());
+    }
+
+    #[test]
+    fn parses_iso6709_coordinates_with_altitude() {
+        assert_eq!(
+            parse_iso6709_coordinates("-33.86880+151.20930+58.20/").unwrap(),
+            (-33.8688, 151.2093)
         );
     }
 }
