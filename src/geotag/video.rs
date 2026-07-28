@@ -1,6 +1,12 @@
 use chrono::{DateTime, LocalResult, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
-use std::{error::Error, fmt, fs, path::Path};
+use std::{
+    error::Error,
+    ffi::OsString,
+    fmt, fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use crate::line::Point;
 use crate::timeline::Timeline;
@@ -149,7 +155,34 @@ fn replace_with_rollback(original: &Path, replacement: &Path) -> Result<(), Vide
     })
 }
 
+fn missing_exiftool_message() -> &'static str {
+    "Video geotagging requires ExifTool on PATH \
+     (https://exiftool.org/). Photo geotagging does not."
+}
+
+fn resolve_exiftool_with(
+    finder: impl Fn(&str) -> Result<PathBuf, which::Error>,
+) -> Result<PathBuf, VideoError> {
+    finder("exiftool")
+        .or_else(|_| finder("exiftool.exe"))
+        .map_err(|_| VideoError(missing_exiftool_message().to_string()))
+}
+
+fn resolve_exiftool() -> Result<PathBuf, VideoError> {
+    resolve_exiftool_with(|name| which::which(name))
+}
+
+fn exiftool_write_args(iso6709: &str, temp_path: &Path, video_path: &Path) -> Vec<OsString> {
+    vec![
+        format!("-Keys:GPSCoordinates={iso6709}").into(),
+        "-o".into(),
+        temp_path.as_os_str().to_owned(),
+        video_path.as_os_str().to_owned(),
+    ]
+}
+
 fn write_location(video_path: &Path, point: &Point) -> Result<(), VideoError> {
+    let exiftool = resolve_exiftool()?;
     let parent = video_path.parent().unwrap_or_else(|| Path::new("."));
     let suffix = video_path
         .extension()
@@ -166,11 +199,23 @@ fn write_location(video_path: &Path, point: &Point) -> Result<(), VideoError> {
         .map_err(|error| VideoError(format!("Could not prepare temporary video: {error}")))?;
 
     let coordinates = format_iso6709(point)?;
-    let mut exiftool = exiftool_rs::ExifTool::new();
-    exiftool.set_new_value("Keys:GPSCoordinates", Some(&coordinates));
-    exiftool
-        .write_info(video_path, &temp_path)
-        .map_err(|error| VideoError(format!("Could not write video location: {error}")))?;
+    let output = Command::new(&exiftool)
+        .args(exiftool_write_args(&coordinates, &temp_path, video_path))
+        .output()
+        .map_err(|error| {
+            VideoError(format!(
+                "Failed to run ExifTool for {}: {error}",
+                video_path.display()
+            ))
+        })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        return Err(VideoError(format!(
+            "ExifTool failed writing location for {}: {stderr}{stdout}",
+            video_path.display()
+        )));
+    }
 
     verify_location(&temp_path, point)?;
     replace_with_rollback(video_path, &temp_path)
@@ -422,6 +467,43 @@ mod tests {
         assert_eq!(
             parse_iso6709_coordinates("-33.86880+151.20930+58.20/").unwrap(),
             (-33.8688, 151.2093)
+        );
+    }
+
+    #[test]
+    fn builds_exiftool_write_argv_without_shell() {
+        let args = exiftool_write_args(
+            "-33.86880+151.20930+58.20/",
+            Path::new("out.mp4"),
+            Path::new("in.mp4"),
+        );
+        assert_eq!(
+            args,
+            [
+                OsString::from("-Keys:GPSCoordinates=-33.86880+151.20930+58.20/"),
+                OsString::from("-o"),
+                OsString::from("out.mp4"),
+                OsString::from("in.mp4"),
+            ]
+        );
+    }
+
+    #[test]
+    fn reports_missing_exiftool_with_install_url() {
+        let error = resolve_exiftool_with(|_| Err(which::Error::CannotFindBinaryPath)).unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("https://exiftool.org/"));
+        assert!(message.contains("Photo geotagging does not"));
+    }
+
+    #[test]
+    fn resolve_exiftool_finds_system_binary_when_present() {
+        let path = resolve_exiftool().expect("ExifTool should be on PATH in this environment");
+        assert!(
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case("exiftool")
+                    || name.eq_ignore_ascii_case("exiftool.exe"))
         );
     }
 }
