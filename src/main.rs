@@ -41,7 +41,7 @@ fn main() {
         }
     };
 
-    let photos_path = Text::new("Path to your photos directory:")
+    let media_path = Text::new("Path to your media directory:")
         .with_autocomplete(FileSystemAutocomplete::directories())
         .with_validator(|input: &str| {
             if input.is_empty() {
@@ -55,28 +55,40 @@ fn main() {
         .prompt()
         .expect("Failed to read input");
 
-    let photos_path = Path::new(&photos_path);
+    let media_path = Path::new(&media_path);
 
-    println!("Using photos directory: {}", photos_path.display());
+    println!("Using media directory: {}", media_path.display());
 
-    let photo_timezone = Text::new("What timezone were the photos taken in?")
-        .with_autocomplete(TimezoneAutocomplete)
-        .with_validator(|input: &str| {
-            if input.is_empty() {
-                Ok(Validation::Valid)
-            } else if Tz::from_str(input).is_ok() {
-                Ok(Validation::Valid)
-            } else {
-                Ok(Validation::Invalid("Invalid timezone".into()))
+    let media_timezone = Text::new(
+        "Fallback timezone for media timestamps that do not include an offset?",
+    )
+    .with_autocomplete(TimezoneAutocomplete)
+    .with_validator(|input: &str| {
+        if input.is_empty() {
+            Ok(Validation::Valid)
+        } else if Tz::from_str(input).is_ok() {
+            Ok(Validation::Valid)
+        } else {
+            Ok(Validation::Invalid("Invalid timezone".into()))
+        }
+    })
+    .prompt()
+    .expect("Failed to read input");
+
+    let media_timezone = Tz::from_str(&media_timezone).expect("Failed to parse timezone");
+
+    match geotag::geotag_files(&timeline, media_path, media_timezone) {
+        Ok(summary) => {
+            println!(
+                "Geotagging complete: {} succeeded, {} skipped, {} failed.",
+                summary.succeeded,
+                summary.skipped,
+                summary.failures.len()
+            );
+            for failure in summary.failures {
+                eprintln!("{}: {}", failure.path.display(), failure.message);
             }
-        })
-        .prompt()
-        .expect("Failed to read input");
-
-    let photo_timezone = Tz::from_str(&photo_timezone).expect("Failed to parse timezone");
-
-    match geotag::geotag_files(&timeline, photos_path, photo_timezone) {
-        Ok(_) => println!("Geotagging completed!"),
-        Err(e) => eprintln!("Error geotagging photos: {}", e),
+        }
+        Err(error) => eprintln!("Error geotagging media: {error}"),
     }
 }
