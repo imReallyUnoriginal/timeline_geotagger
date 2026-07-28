@@ -213,6 +213,8 @@ fn geotag_photo(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::{TimeZone, Utc};
+    use chrono_tz::UTC;
     use std::path::Path;
 
     #[test]
@@ -262,5 +264,54 @@ mod tests {
         assert_eq!(summary.skipped, 1);
         assert_eq!(summary.failures.len(), 1);
         assert_eq!(summary.failures[0].path, Path::new("broken.mp4"));
+    }
+
+    #[test]
+    fn corrupt_video_failure_isolation() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let broken = temp.path().join("broken.mp4");
+        fs::write(&broken, b"this is not a video").expect("write broken.mp4");
+        let valid = temp.path().join("video.mp4");
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/video.mp4"),
+            &valid,
+        )
+        .expect("copy fixture");
+
+        let point = crate::line::Point {
+            lat: -33.8688,
+            lng: 151.2093,
+            altitude: Some(58.2),
+            timestamp: Utc.with_ymd_and_hms(2026, 7, 28, 18, 12, 30).unwrap(),
+            relative_seconds: 0,
+        };
+
+        let paths = vec![broken.clone(), valid.clone()];
+        let summary = process_paths(paths, |path, kind| {
+            assert_eq!(kind, MediaKind::Video);
+            video::extract_creation_time(path, UTC).map_err(|error| error.to_string())?;
+            video::write_location(path, &point).map_err(|error| error.to_string())
+        });
+
+        assert!(
+            summary
+                .failures
+                .iter()
+                .any(|failure| failure.path == broken),
+            "broken.mp4 should appear in failures: {:?}",
+            summary.failures
+        );
+
+        if which::which("exiftool")
+            .or_else(|_| which::which("exiftool.exe"))
+            .is_err()
+        {
+            eprintln!("skipping success assert: ExifTool not on PATH");
+            return;
+        }
+
+        assert_eq!(summary.succeeded, 1);
+        assert_eq!(summary.failures.len(), 1);
+        assert_eq!(summary.failures[0].path, broken);
     }
 }

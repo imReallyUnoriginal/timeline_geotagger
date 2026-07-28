@@ -181,7 +181,7 @@ fn exiftool_write_args(iso6709: &str, temp_path: &Path, video_path: &Path) -> Ve
     ]
 }
 
-fn write_location(video_path: &Path, point: &Point) -> Result<(), VideoError> {
+pub(super) fn write_location(video_path: &Path, point: &Point) -> Result<(), VideoError> {
     let exiftool = resolve_exiftool()?;
     let parent = video_path.parent().unwrap_or_else(|| Path::new("."));
     let suffix = video_path
@@ -508,5 +508,82 @@ mod tests {
                 .is_some_and(|name| name.eq_ignore_ascii_case("exiftool")
                     || name.eq_ignore_ascii_case("exiftool.exe"))
         );
+    }
+
+    fn exiftool_available() -> bool {
+        resolve_exiftool().is_ok()
+    }
+
+    fn fixture_path(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join(name)
+    }
+
+    fn expected_creation_time() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 7, 28, 18, 12, 30).unwrap()
+    }
+
+    fn sydney_point() -> Point {
+        Point {
+            lat: -33.8688,
+            lng: 151.2093,
+            altitude: Some(58.2),
+            timestamp: expected_creation_time(),
+            relative_seconds: 0,
+        }
+    }
+
+    fn assert_keys_gps_coordinates(path: &Path, expected: &Point) {
+        let tags = exiftool_rs::ExifTool::new()
+            .extract_info(path)
+            .expect("read-back extract_info");
+        let coordinates = tags
+            .iter()
+            .find(|tag| tag.group.family1 == "Keys" && tag.name == "GPSCoordinates")
+            .expect("Keys:GPSCoordinates after write");
+        let (latitude, longitude) =
+            parse_iso6709_coordinates(&coordinates.print_value).expect("parse GPSCoordinates");
+        const TOLERANCE: f64 = 0.00001;
+        assert!(
+            (latitude - expected.lat).abs() <= TOLERANCE,
+            "latitude {latitude} not within {TOLERANCE} of {}",
+            expected.lat
+        );
+        assert!(
+            (longitude - expected.lng).abs() <= TOLERANCE,
+            "longitude {longitude} not within {TOLERANCE} of {}",
+            expected.lng
+        );
+    }
+
+    fn round_trip_location(fixture_name: &str) {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let video_path = temp.path().join(fixture_name);
+        fs::copy(fixture_path(fixture_name), &video_path).expect("copy fixture");
+
+        let created = extract_creation_time(&video_path, chrono_tz::UTC)
+            .expect("extract_creation_time on fixture");
+        assert_eq!(created, expected_creation_time());
+
+        if !exiftool_available() {
+            eprintln!("skipping: ExifTool not on PATH");
+            return;
+        }
+
+        let point = sydney_point();
+        write_location(&video_path, &point).expect("write_location");
+        assert_keys_gps_coordinates(&video_path, &point);
+    }
+
+    #[test]
+    fn round_trips_mp4_location() {
+        round_trip_location("video.mp4");
+    }
+
+    #[test]
+    fn round_trips_mov_location() {
+        round_trip_location("video.mov");
     }
 }
