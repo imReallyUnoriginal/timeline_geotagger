@@ -19,23 +19,23 @@ impl Point {
         let timestamp = match DateTime::parse_from_rfc3339(point_timestamp.as_str()) {
             Ok(dt) => dt.with_timezone(&Utc),
             Err(_) => {
-                return Err(format!("Invalid timestamp format: {}", point_timestamp).into());
+                return Err(format!("Invalid timestamp format: {}", point_timestamp));
             }
         };
 
         let relative_seconds = (timestamp - *relative_timestamp).num_seconds();
 
-        let (lat, lng) = match Point::parse_lat_lng(&lat_lng) {
+        let (lat, lng) = match Point::parse_lat_lng(lat_lng) {
             Some((lat, lng)) => (lat, lng),
             None => {
-                return Err(format!("Invalid latitude/longitude format: {}", lat_lng).into());
+                return Err(format!("Invalid latitude/longitude format: {}", lat_lng));
             }
         };
 
         Ok(Self {
             lat,
             lng,
-            altitude: altitude.clone(),
+            altitude: *altitude,
             timestamp,
             relative_seconds,
         })
@@ -92,7 +92,7 @@ impl Line {
             lat,
             lng,
             altitude,
-            timestamp: timestamp.clone(),
+            timestamp: *timestamp,
             relative_seconds: 0,
         })
     }
@@ -101,6 +101,12 @@ impl Line {
 pub struct LineBuilder {
     start: Option<Point>,
     end: Option<Point>,
+}
+
+impl Default for LineBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl LineBuilder {

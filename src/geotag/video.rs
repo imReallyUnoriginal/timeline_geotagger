@@ -320,6 +320,7 @@ where
     )))
 }
 
+#[cfg(test)]
 fn select_creation_time<'a, I>(tags: I, fallback_timezone: Tz) -> Result<DateTime<Utc>, VideoError>
 where
     I: IntoIterator<Item = (&'a str, &'a str, &'a str)>,

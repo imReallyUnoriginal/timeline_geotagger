@@ -334,7 +334,7 @@ impl Timeline {
                     time: point_timestamp,
                 } = point;
 
-                let point = Point::from_timeline(&lat_lng, point_timestamp, &None, timestamp);
+                let point = Point::from_timeline(lat_lng, point_timestamp, &None, timestamp);
 
                 if let Ok(point) = point {
                     line_builder.add_point(point);

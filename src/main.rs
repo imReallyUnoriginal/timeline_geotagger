@@ -18,9 +18,7 @@ fn main() {
     let timeline_path = Text::new("Path to Timeline.json file:")
         .with_autocomplete(FileSystemAutocomplete::files())
         .with_validator(|input: &str| {
-            if input.is_empty() {
-                Ok(Validation::Valid)
-            } else if Path::new(input).exists() && Path::new(input).is_file() {
+            if input.is_empty() || (Path::new(input).exists() && Path::new(input).is_file()) {
                 Ok(Validation::Valid)
             } else {
                 Ok(Validation::Invalid("File does not exist".into()))
@@ -44,9 +42,7 @@ fn main() {
     let media_path = Text::new("Path to your media directory:")
         .with_autocomplete(FileSystemAutocomplete::directories())
         .with_validator(|input: &str| {
-            if input.is_empty() {
-                Ok(Validation::Valid)
-            } else if Path::new(input).exists() && Path::new(input).is_dir() {
+            if input.is_empty() || (Path::new(input).exists() && Path::new(input).is_dir()) {
                 Ok(Validation::Valid)
             } else {
                 Ok(Validation::Invalid("Directory does not exist".into()))
@@ -59,21 +55,18 @@ fn main() {
 
     println!("Using media directory: {}", media_path.display());
 
-    let media_timezone = Text::new(
-        "Fallback timezone for media timestamps that do not include an offset?",
-    )
-    .with_autocomplete(TimezoneAutocomplete)
-    .with_validator(|input: &str| {
-        if input.is_empty() {
-            Ok(Validation::Valid)
-        } else if Tz::from_str(input).is_ok() {
-            Ok(Validation::Valid)
-        } else {
-            Ok(Validation::Invalid("Invalid timezone".into()))
-        }
-    })
-    .prompt()
-    .expect("Failed to read input");
+    let media_timezone =
+        Text::new("Fallback timezone for media timestamps that do not include an offset?")
+            .with_autocomplete(TimezoneAutocomplete)
+            .with_validator(|input: &str| {
+                if input.is_empty() || Tz::from_str(input).is_ok() {
+                    Ok(Validation::Valid)
+                } else {
+                    Ok(Validation::Invalid("Invalid timezone".into()))
+                }
+            })
+            .prompt()
+            .expect("Failed to read input");
 
     let media_timezone = Tz::from_str(&media_timezone).expect("Failed to parse timezone");
 

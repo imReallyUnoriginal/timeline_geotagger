@@ -141,7 +141,7 @@ fn geotag_photo(
         .into());
     };
 
-    let photo_time = NaiveDateTime::parse_from_str(&photo_time, "%Y:%m:%d %H:%M:%S")
+    let photo_time = NaiveDateTime::parse_from_str(photo_time, "%Y:%m:%d %H:%M:%S")
         .map_err(|e| format!("Failed to parse photo time: {}", e))?
         .and_local_timezone(photo_timezone)
         .unwrap()
