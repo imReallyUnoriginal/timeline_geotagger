@@ -6,6 +6,57 @@ use little_exif::{exif_tag::ExifTag, metadata::Metadata};
 
 use crate::timeline::Timeline;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum MediaKind {
+    Image,
+    Video,
+}
+
+impl MediaKind {
+    fn from_path(path: &Path) -> Option<Self> {
+        match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+            "jpg" | "jpeg" | "png" => Some(Self::Image),
+            "mp4" | "mov" => Some(Self::Video),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct FileFailure {
+    pub path: std::path::PathBuf,
+    pub message: String,
+}
+
+#[derive(Debug, Default, Eq, PartialEq)]
+pub struct GeotagSummary {
+    pub succeeded: usize,
+    pub skipped: usize,
+    pub failures: Vec<FileFailure>,
+}
+
+fn process_paths<I, F>(paths: I, mut process: F) -> GeotagSummary
+where
+    I: IntoIterator<Item = std::path::PathBuf>,
+    F: FnMut(&Path, MediaKind) -> Result<(), String>,
+{
+    let mut summary = GeotagSummary::default();
+
+    for path in paths {
+        let Some(kind) = MediaKind::from_path(&path) else {
+            summary.skipped += 1;
+            continue;
+        };
+
+        match process(&path, kind) {
+            Ok(()) => summary.succeeded += 1,
+            Err(message) => summary.failures.push(FileFailure { path, message }),
+        }
+    }
+
+    summary
+}
+
 /// Convert decimal degrees to degrees, minutes, seconds
 fn decimal_to_dms(decimal: f64) -> (u32, u32, f64) {
     let degrees = decimal.abs().floor() as u32;
@@ -65,16 +116,6 @@ fn geotag_photo(
     photo_path: &Path,
     photo_timezone: Tz,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let extension = photo_path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .unwrap_or("");
-
-    if !["jpg", "jpeg", "png"].contains(&extension.to_lowercase().as_str()) {
-        println!("Skipping non-image file: {}", photo_path.display());
-        return Ok(());
-    }
-
     let metadata = Metadata::new_from_path(photo_path);
 
     if metadata.is_err() {
@@ -156,13 +197,70 @@ fn geotag_photo(
     ));
     metadata.set_tag(ExifTag::GPSVersionID(vec![2, 2, 0, 0]));
 
-    match metadata.write_to_file(photo_path) {
-        Ok(()) => println!(
-            "Successfully wrote metadata to photo: {}",
+    metadata.write_to_file(photo_path).map_err(|error| {
+        format!(
+            "Failed to write metadata to photo {}: {error}",
             photo_path.display()
-        ),
-        Err(e) => eprintln!("Failed to write metadata to photo: {}", e),
+        )
+    })?;
+    println!(
+        "Successfully wrote metadata to photo: {}",
+        photo_path.display()
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn classifies_supported_media_case_insensitively() {
+        assert_eq!(
+            MediaKind::from_path(Path::new("photo.JPG")),
+            Some(MediaKind::Image)
+        );
+        assert_eq!(
+            MediaKind::from_path(Path::new("photo.png")),
+            Some(MediaKind::Image)
+        );
+        assert_eq!(
+            MediaKind::from_path(Path::new("clip.MP4")),
+            Some(MediaKind::Video)
+        );
+        assert_eq!(
+            MediaKind::from_path(Path::new("clip.mov")),
+            Some(MediaKind::Video)
+        );
     }
 
-    Ok(())
+    #[test]
+    fn rejects_unsupported_or_extensionless_paths() {
+        assert_eq!(MediaKind::from_path(Path::new("notes.txt")), None);
+        assert_eq!(MediaKind::from_path(Path::new("README")), None);
+    }
+
+    #[test]
+    fn batch_continues_after_a_file_failure_and_counts_outcomes() {
+        let paths = vec![
+            Path::new("one.jpg").to_path_buf(),
+            Path::new("broken.mp4").to_path_buf(),
+            Path::new("two.mov").to_path_buf(),
+            Path::new("notes.txt").to_path_buf(),
+        ];
+
+        let summary = process_paths(paths, |path, _kind| {
+            if path.file_name().and_then(|name| name.to_str()) == Some("broken.mp4") {
+                Err("invalid video".to_string())
+            } else {
+                Ok(())
+            }
+        });
+
+        assert_eq!(summary.succeeded, 2);
+        assert_eq!(summary.skipped, 1);
+        assert_eq!(summary.failures.len(), 1);
+        assert_eq!(summary.failures[0].path, Path::new("broken.mp4"));
+    }
 }
