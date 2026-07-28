@@ -6,6 +6,10 @@ use little_exif::{exif_tag::ExifTag, metadata::Metadata};
 
 use crate::timeline::Timeline;
 
+// Task 3 wires the extraction entry point into the media processing flow.
+#[allow(dead_code)]
+mod video;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum MediaKind {
     Image,
