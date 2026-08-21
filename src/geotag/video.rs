@@ -227,14 +227,26 @@ fn parse_timestamp(
     fallback_timezone: Tz,
 ) -> Result<DateTime<Utc>, VideoError> {
     match kind {
-        TimestampKind::OffsetAware => DateTime::parse_from_str(value, "%Y:%m:%d %H:%M:%S%:z")
+        // exiftool-rs surfaces raw ISO 8601 values for Keys tags (e.g.
+        // "2026-07-28T20:12:30+0200"), while exiftool print values use a space
+        // separator, and offsets may or may not carry the colon. RFC 3339 covers
+        // the ISO 8601 forms; the strftime formats cover the rest.
+        TimestampKind::OffsetAware => DateTime::parse_from_rfc3339(value)
+            .or_else(|_| DateTime::parse_from_str(value, "%Y:%m:%d %H:%M:%S%:z"))
+            .or_else(|_| DateTime::parse_from_str(value, "%Y:%m:%d %H:%M:%S%z"))
+            .or_else(|_| DateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%z"))
             .map(|value| value.to_utc())
-            .map_err(|error| VideoError(format!("Invalid offset-aware video timestamp: {error}"))),
+            .map_err(|error| {
+                VideoError(format!(
+                    "Invalid offset-aware video timestamp {value}: {error}"
+                ))
+            }),
         TimestampKind::Utc => NaiveDateTime::parse_from_str(value, "%Y:%m:%d %H:%M:%S")
             .map(|value| value.and_utc())
             .map_err(|error| VideoError(format!("Invalid UTC video timestamp: {error}"))),
         TimestampKind::Local => {
             let naive = NaiveDateTime::parse_from_str(value, "%Y:%m:%d %H:%M:%S")
+                .or_else(|_| NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S"))
                 .map_err(|error| VideoError(format!("Invalid local video timestamp: {error}")))?;
             match fallback_timezone.from_local_datetime(&naive) {
                 LocalResult::Single(value) => Ok(value.to_utc()),
@@ -399,6 +411,68 @@ mod tests {
     }
 
     #[test]
+    fn parses_offset_aware_creation_date_without_offset_colon() {
+        let parsed = parse_timestamp(
+            TimestampKind::OffsetAware,
+            "2026:07:28 20:12:30+0200",
+            London,
+        )
+        .unwrap();
+        assert_eq!(
+            parsed,
+            Utc.with_ymd_and_hms(2026, 7, 28, 18, 12, 30).unwrap()
+        );
+    }
+
+    #[test]
+    fn parses_iso8601_offset_aware_creation_date() {
+        let parsed = parse_timestamp(
+            TimestampKind::OffsetAware,
+            "2026-07-28T20:12:30+02:00",
+            London,
+        )
+        .unwrap();
+        assert_eq!(
+            parsed,
+            Utc.with_ymd_and_hms(2026, 7, 28, 18, 12, 30).unwrap()
+        );
+    }
+
+    #[test]
+    fn parses_iso8601_offset_aware_creation_date_without_offset_colon() {
+        let parsed = parse_timestamp(
+            TimestampKind::OffsetAware,
+            "2026-07-28T20:12:30+0200",
+            London,
+        )
+        .unwrap();
+        assert_eq!(
+            parsed,
+            Utc.with_ymd_and_hms(2026, 7, 28, 18, 12, 30).unwrap()
+        );
+    }
+
+    #[test]
+    fn parses_iso8601_zulu_creation_date() {
+        let parsed =
+            parse_candidate(TimestampKind::OffsetAware, "2026-07-28T20:12:30Z", London).unwrap();
+        assert_eq!(
+            parsed,
+            Utc.with_ymd_and_hms(2026, 7, 28, 20, 12, 30).unwrap()
+        );
+    }
+
+    #[test]
+    fn parses_exiftool_zulu_creation_date() {
+        let parsed =
+            parse_candidate(TimestampKind::OffsetAware, "2026:07:28 20:12:30Z", London).unwrap();
+        assert_eq!(
+            parsed,
+            Utc.with_ymd_and_hms(2026, 7, 28, 20, 12, 30).unwrap()
+        );
+    }
+
+    #[test]
     fn treats_quicktime_epoch_dates_as_utc() {
         let parsed = parse_timestamp(TimestampKind::Utc, "2026:07:28 20:12:30", London).unwrap();
         assert_eq!(
@@ -424,10 +498,40 @@ mod tests {
     }
 
     #[test]
+    fn applies_fallback_timezone_to_naive_iso8601_creation_date() {
+        let tags = [("Keys", "CreationDate", "2026-07-28T20:12:30")];
+        let parsed = select_creation_time(tags, London).unwrap();
+        assert_eq!(
+            parsed,
+            Utc.with_ymd_and_hms(2026, 7, 28, 19, 12, 30).unwrap()
+        );
+    }
+
+    #[test]
+    fn rejects_ambiguous_naive_iso8601_local_time() {
+        let error =
+            parse_timestamp(TimestampKind::Local, "2026-10-25T01:30:00", London).unwrap_err();
+        assert!(error.to_string().contains("ambiguous"));
+    }
+
+    #[test]
     fn offset_aware_key_wins_over_quicktime_utc_timestamp() {
         let tags = [
             ("QuickTime", "CreateDate", "2026:07:28 20:12:30"),
             ("Keys", "CreationDate", "2026:07:28 20:12:30+02:00"),
+        ];
+        let parsed = select_creation_time(tags, London).unwrap();
+        assert_eq!(
+            parsed,
+            Utc.with_ymd_and_hms(2026, 7, 28, 18, 12, 30).unwrap()
+        );
+    }
+
+    #[test]
+    fn raw_iso8601_key_wins_over_quicktime_utc_timestamp() {
+        let tags = [
+            ("QuickTime", "CreateDate", "2026:07:28 20:12:30"),
+            ("Keys", "CreationDate", "2026-07-28T20:12:30+0200"),
         ];
         let parsed = select_creation_time(tags, London).unwrap();
         assert_eq!(
