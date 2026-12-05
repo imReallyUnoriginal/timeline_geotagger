@@ -1,6 +1,6 @@
 use std::{fs, path::Path};
 
-use chrono::{NaiveDateTime, Timelike};
+use chrono::{DateTime, LocalResult, NaiveDateTime, Timelike, TimeZone, Utc};
 use chrono_tz::Tz;
 use little_exif::{exif_tag::ExifTag, metadata::Metadata};
 
@@ -111,6 +111,21 @@ pub fn geotag_files(
     }))
 }
 
+/// Parse an EXIF `DateTimeOriginal` value (e.g. `2026:01:28 20:12:30`) as a naive
+/// local datetime and convert it to UTC using the provided timezone.
+///
+/// Returns an error for timestamps that are ambiguous (a DST fall-back) or do
+/// not exist (a DST spring-forward) instead of panicking.
+fn parse_photo_time(value: &str, timezone: Tz) -> Result<DateTime<Utc>, String> {
+    let naive = NaiveDateTime::parse_from_str(value, "%Y:%m:%d %H:%M:%S")
+        .map_err(|e| format!("Failed to parse photo time: {e}"))?;
+    match timezone.from_local_datetime(&naive) {
+        LocalResult::Single(datetime) => Ok(datetime.to_utc()),
+        LocalResult::Ambiguous(_, _) => Err(format!("Photo time {value} is ambiguous")),
+        LocalResult::None => Err(format!("Photo time {value} does not exist")),
+    }
+}
+
 fn geotag_photo(
     timeline: &Timeline,
     photo_path: &Path,
@@ -141,11 +156,7 @@ fn geotag_photo(
         .into());
     };
 
-    let photo_time = NaiveDateTime::parse_from_str(photo_time, "%Y:%m:%d %H:%M:%S")
-        .map_err(|e| format!("Failed to parse photo time: {}", e))?
-        .and_local_timezone(photo_timezone)
-        .unwrap()
-        .to_utc();
+    let photo_time = parse_photo_time(photo_time, photo_timezone)?;
 
     let result = timeline.get_point_at(&photo_time);
 
@@ -214,6 +225,7 @@ fn geotag_photo(
 mod tests {
     use super::*;
     use chrono::{TimeZone, Utc};
+    use chrono_tz::Europe::London;
     use chrono_tz::UTC;
     use std::path::Path;
 
@@ -241,6 +253,29 @@ mod tests {
     fn rejects_unsupported_or_extensionless_paths() {
         assert_eq!(MediaKind::from_path(Path::new("notes.txt")), None);
         assert_eq!(MediaKind::from_path(Path::new("README")), None);
+    }
+
+    #[test]
+    fn parses_photo_time_in_fallback_timezone() {
+        let parsed = parse_photo_time("2026:01:28 20:12:30", London).unwrap();
+        assert_eq!(
+            parsed,
+            Utc.with_ymd_and_hms(2026, 1, 28, 20, 12, 30).unwrap()
+        );
+    }
+
+    #[test]
+    fn rejects_ambiguous_photo_time_on_dst_fallback() {
+        // London falls back from BST to GMT on 2026-10-25, so 01:30 occurs twice.
+        let error = parse_photo_time("2026:10:25 01:30:00", London).unwrap_err();
+        assert!(error.contains("ambiguous"));
+    }
+
+    #[test]
+    fn rejects_nonexistent_photo_time_on_dst_spring_forward() {
+        // London springs forward on 2026-03-29, so 01:30 does not exist.
+        let error = parse_photo_time("2026:03:29 01:30:00", London).unwrap_err();
+        assert!(error.contains("does not exist"));
     }
 
     #[test]

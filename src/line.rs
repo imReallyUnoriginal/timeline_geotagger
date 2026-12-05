@@ -79,14 +79,13 @@ impl Line {
 
         let lat = self.start.lat + (self.end.lat - self.start.lat) * progress;
         let lng = self.start.lng + (self.end.lng - self.start.lng) * progress;
-        let altitude = if self.start.altitude.is_some() && self.end.altitude.is_some() {
-            Some(
-                self.start.altitude.unwrap()
-                    + (self.end.altitude.unwrap() - self.start.altitude.unwrap()) * progress,
-            )
-        } else {
-            None
-        };
+        let altitude = self
+            .start
+            .altitude
+            .zip(self.end.altitude)
+            .map(|(start_altitude, end_altitude)| {
+                start_altitude + (end_altitude - start_altitude) * progress
+            });
 
         Ok(Point {
             lat,
