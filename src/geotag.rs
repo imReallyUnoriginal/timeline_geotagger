@@ -256,11 +256,19 @@ mod tests {
     }
 
     #[test]
-    fn parses_photo_time_in_fallback_timezone() {
+    fn parses_photo_time_uses_given_timezone() {
+        // January: London is on GMT (UTC+0), so the naive time is unchanged.
         let parsed = parse_photo_time("2026:01:28 20:12:30", London).unwrap();
         assert_eq!(
             parsed,
             Utc.with_ymd_and_hms(2026, 1, 28, 20, 12, 30).unwrap()
+        );
+        // July: London is on BST (UTC+1), so 20:12 local is 19:12 UTC. This pins
+        // down that the timezone is actually applied, not just the naive value.
+        let parsed = parse_photo_time("2026:07:28 20:12:30", London).unwrap();
+        assert_eq!(
+            parsed,
+            Utc.with_ymd_and_hms(2026, 7, 28, 19, 12, 30).unwrap()
         );
     }
 
